@@ -16,8 +16,11 @@ var _gender_buttons: Dictionary = {}
 
 
 func _ready() -> void:
-	_clear_shader_cache()
+	# Önce önceki açılışın durumu okunur (önbellek temizliği kayda yazdığı için sırası önemli)
 	var crash := Game.previous_boot_failure()
+	if OS.has_feature("web"):
+		crash = ""  # tarayıcıda sekmeyi kapatmak olağan; çökme sayılmaz
+	_clear_shader_cache()
 	Game.boot_log("açılış ekranı", true)
 	var info := "%s | %s | %s" % [OS.get_model_name(), RenderingServer.get_video_adapter_name(), OS.get_name()]
 	Game.boot_log("cihaz: " + info)
