@@ -156,19 +156,61 @@ func _caption(text: String, at: Vector2, a: float, fs: int = 22) -> void:
 	draw_string(font, at + Vector2(14, fs + 6), text, HORIZONTAL_ALIGNMENT_LEFT, -1, fs, Color(INK, a))
 
 
-## Raster nokta gölge: bölgede, yoğunluk fonksiyonuna göre büyüyen noktalar.
-func _halftone(rect: Rect2, col: Color, a: float, dens: Callable, step: float = 15.0) -> void:
-	var y := rect.position.y
-	var row := 0
-	while y < rect.end.y:
-		var x := rect.position.x + (step * 0.5 if row % 2 == 1 else 0.0)
-		while x < rect.end.x:
-			var d: float = dens.call(Vector2(x, y))
-			if d > 0.05:
-				draw_circle(Vector2(x, y), step * 0.48 * clampf(d, 0.0, 1.0), Color(col, col.a * a))
-			x += step
-		y += step * 0.87
-		row += 1
+## Raster nokta gölge (önbellekli): noktalar tasarım uzayında BİR KEZ tek bir mesh'e dönüştürülür,
+## her karede tek çizim çağrısıyla Ken Burns dönüşümüyle çizilir (binlerce daire yerine). Yoğunluk
+## fonksiyonu tasarım koordinatı alır (0..W, 0..H).
+var _ht_cache: Dictionary = {}
+func _halftone(key: String, rect: Rect2, col: Color, a: float, dens: Callable, step: float, kb: float, pan: Vector2, depth: float) -> void:
+	var mesh: ArrayMesh = _ht_cache.get(key)
+	if mesh == null:
+		var verts := PackedVector2Array()
+		var cols := PackedColorArray()
+		var hexv: Array[Vector2] = []
+		for k in 6:
+			hexv.append(Vector2.from_angle(k * TAU / 6.0))
+		var y := rect.position.y
+		var row := 0
+		while y < rect.end.y:
+			var x := rect.position.x + (step * 0.5 if row % 2 == 1 else 0.0)
+			while x < rect.end.x:
+				var d: float = dens.call(Vector2(x, y))
+				if d > 0.05:
+					var r := step * 0.5 * clampf(d, 0.0, 1.0)
+					var c := Vector2(x - W / 2, y - H / 2)
+					for k in 6:
+						verts.append(c)
+						verts.append(c + hexv[k] * r)
+						verts.append(c + hexv[(k + 1) % 6] * r)
+						for m in 3:
+							cols.append(col)
+				x += step
+			y += step * 0.87
+			row += 1
+		mesh = ArrayMesh.new()
+		if verts.size() > 0:
+			var arr := []
+			arr.resize(Mesh.ARRAY_MAX)
+			arr[Mesh.ARRAY_VERTEX] = verts
+			arr[Mesh.ARRAY_COLOR] = cols
+			mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		_ht_cache[key] = mesh
+	if mesh.get_surface_count() > 0:
+		draw_mesh(mesh, null, Transform2D(0.0, Vector2(kb, kb), 0.0, pan * depth * kb), Color(1, 1, 1, a))
+
+
+## Nehir yatağının şekli (tasarım koordinatı), raster önbelleği için.
+func _bed_design() -> PackedVector2Array:
+	var l := PackedVector2Array()
+	var r := PackedVector2Array()
+	for k in 13:
+		var yy := 292.0 + k * 22.0
+		var xx := 470.0 + sin(k * 0.55) * 120.0 - k * 10.0
+		var half := 30.0 + k * 13.0
+		l.append(Vector2(xx - half, yy))
+		r.append(Vector2(xx + half, yy))
+	r.reverse()
+	l.append_array(r)
+	return l
 
 
 func _build_cracks() -> void:
@@ -203,8 +245,8 @@ func _p_drought(t: float, a: float, kb: float, pan: Vector2) -> void:
 		draw_colored_polygon(tri, Color(1.0, 0.93, 0.6, 0.55 * a))
 	draw_circle(sun, 82.0 * pulse, Color(1.0, 0.96, 0.78, a))
 	draw_arc(sun, 82.0 * pulse, 0, TAU, 48, Color(INK, a), 5.0, true)
-	_halftone(Rect2(_p(-40, -40, kb, pan, 0.3), Vector2(W + 80, 330) * kb), Color(0.75, 0.25, 0.08, 0.55), a,
-		func(q: Vector2) -> float: return clampf((q.distance_to(sun) - 150.0) / 420.0, 0.0, 0.8), 16.0)
+	_halftone("kuraklik_gok", Rect2(-40, -40, W + 80, 330), Color(0.75, 0.25, 0.08, 0.55), a,
+		func(q: Vector2) -> float: return clampf((q.distance_to(Vector2(700, 120)) - 150.0) / 420.0, 0.0, 0.8), 16.0, kb, pan, 0.3)
 	# Uzak tepeler
 	var hills := PackedVector2Array([_p(-60, 300, kb, pan, 0.6)])
 	for k in 11:
@@ -228,8 +270,8 @@ func _p_drought(t: float, a: float, kb: float, pan: Vector2) -> void:
 	rr.reverse()
 	bed.append_array(rr)
 	_poly(bed, Color(0.58, 0.42, 0.28), a, 4.0)
-	_halftone(Rect2(_p(200, 290, kb, pan), Vector2(600, 280) * kb), Color(0.36, 0.22, 0.12, 0.6), a,
-		func(q: Vector2) -> float: return 0.55 if Geometry2D.is_point_in_polygon(q, bed) else 0.0, 13.0)
+	_halftone("kuraklik_yatak", Rect2(200, 290, 600, 280), Color(0.36, 0.22, 0.12, 0.6), a,
+		func(q: Vector2) -> float: return 0.55 if Geometry2D.is_point_in_polygon(q, _bed_design()) else 0.0, 13.0, kb, pan, 1.0)
 	# Çatlaklar zamanla uzar
 	for c in _cracks:
 		var pts: PackedVector2Array = c[0]
@@ -274,8 +316,8 @@ func _p_list(t: float, a: float, kb: float, pan: Vector2) -> void:
 	# Gece göğü ve şehir silueti
 	var sky := Rect2(_p(-60, -60, kb, pan, 0.3), Vector2(W + 120, H + 120) * kb)
 	draw_rect(sky, Color(0.09, 0.1, 0.2, a))
-	_halftone(Rect2(_p(-40, -40, kb, pan, 0.3), Vector2(W + 80, 340) * kb), Color(0.25, 0.3, 0.55, 0.7), a,
-		func(q: Vector2) -> float: return clampf(0.7 - (q.y + H / 2) / 520.0, 0.0, 0.7), 16.0)
+	_halftone("liste_gok", Rect2(-40, -40, W + 80, 340), Color(0.25, 0.3, 0.55, 0.7), a,
+		func(q: Vector2) -> float: return clampf(0.7 - q.y / 520.0, 0.0, 0.7), 16.0, kb, pan, 0.3)
 	# Projektör ışıkları göğü tarar
 	for k in 2:
 		var base := _p(200 + k * 600, 330, kb, pan, 0.5)
@@ -336,8 +378,8 @@ func _p_question(t: float, a: float, kb: float, pan: Vector2) -> void:
 		var ang := k * TAU / 40.0 + sin(t * 0.3) * 0.02
 		var r0 := 120.0 + fmod(k * 37.0, 60.0)
 		draw_line(c + Vector2.from_angle(ang) * r0, c + Vector2.from_angle(ang) * 1100.0, Color(0.85, 0.3, 0.15, 0.55 * a), 6.0)
-	_halftone(Rect2(_p(-40, -40, kb, pan, 0.3), Vector2(W + 80, H + 80) * kb), Color(0.25, 0.04, 0.04, 0.55), a,
-		func(q: Vector2) -> float: return clampf(q.distance_to(c) / 700.0, 0.0, 0.75), 16.0)
+	_halftone("soru_zemin", Rect2(-40, -40, W + 80, H + 80), Color(0.25, 0.04, 0.04, 0.55), a,
+		func(q: Vector2) -> float: return clampf(q.distance_to(Vector2(720, 130)) / 700.0, 0.0, 0.75), 16.0, kb, pan, 0.3)
 	# Gökte uzaklaşan gemi EMANET: ışıklı gövde, motor izi
 	var ship := c + Vector2(sin(t * 0.25) * 30.0, -t * 2.0) * kb
 	var hull := PackedVector2Array([ship + Vector2(-110, 0) * kb, ship + Vector2(-60, -22) * kb, ship + Vector2(120, -8) * kb, ship + Vector2(140, 6) * kb, ship + Vector2(-60, 20) * kb])
@@ -386,8 +428,8 @@ func _p_question(t: float, a: float, kb: float, pan: Vector2) -> void:
 
 func _p_diary(t: float, a: float, kb: float, pan: Vector2) -> void:
 	draw_rect(Rect2(_p(-60, -60, kb, pan, 0.3), Vector2(W + 120, H + 120) * kb), Color(0.27, 0.17, 0.11, a))
-	_halftone(Rect2(_p(-40, -40, kb, pan, 0.3), Vector2(W + 80, H + 80) * kb), Color(0.12, 0.07, 0.04, 0.6), a,
-		func(q: Vector2) -> float: return 0.45, 18.0)
+	_halftone("gunluk_masa", Rect2(-40, -40, W + 80, H + 80), Color(0.12, 0.07, 0.04, 0.6), a,
+		func(q: Vector2) -> float: return 0.45, 18.0, kb, pan, 0.3)
 	# Açık defter
 	var l := PackedVector2Array([_p(140, 60, kb, pan), _p(500, 80, kb, pan), _p(500, 520, kb, pan), _p(120, 505, kb, pan)])
 	var r := PackedVector2Array([_p(500, 80, kb, pan), _p(860, 58, kb, pan), _p(880, 503, kb, pan), _p(500, 520, kb, pan)])
