@@ -15,6 +15,7 @@ var _loading: CanvasLayer
 var _npcs: Dictionary = {}
 var _hot: Dictionary = {}
 var _card_hold: Node3D
+var _gorevli_home: Vector3 = Vector3.INF
 var _card: Node3D
 var _wrist: Node3D
 var _frame: Node3D
@@ -382,6 +383,14 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 			_card = null
 		"kol_ekrani_ver":
 			var g: Npc = _npcs["gorevli"]
+			# Görevli masasından kalkıp oyuncunun yanına gelir (eşya havadan uzatılmaz)
+			_gorevli_home = g.global_position
+			var to_g := g.global_position - _player.global_position
+			to_g.y = 0
+			await npc_walk_to(g, _player.global_position + to_g.normalized() * 0.95, _player.global_position)
+			_player.face_point(g.global_position)
+			camera_shots["teslim"] = two_shot(g.global_position, _player.global_position, 2.6, 1.6, 1.15, [g.get_rid()], 1.8, 1.8)
+			_set_camera("teslim")
 			_wrist = Props.wrist_screen()
 			g.model.attach(_wrist, "hand_r", Vector3(0, 0.07, 0.04))
 			var mid := _point((g.global_position + _player.global_position) / 2.0 + Vector3(0, 1.15, 0))
@@ -398,11 +407,16 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 				_wrist.position = Vector3(0.0, -0.06, 0.02)
 			g.model.release("r", 0.5)
 			_player.model.release("r", 0.6)
+			# Teslimden sonra masasına döner
+			if _gorevli_home != Vector3.INF:
+				var home := _gorevli_home
+				_gorevli_home = Vector3.INF
+				_return_home.call_deferred(g, home)
 		"kapi_ac":
 			_open_gate()
 		# Meydan
 		"anit_yaz":
-			_player.face_point(_z1["memorial_point"].global_position)
+			await approach(_z1["memorial_point"].global_position, 0.5)
 			_player.model.reach("r", _z1["memorial_point"], 0.5)
 			await _wait(1.0)
 			var txt := "Deniz Arman\niçin." if Story.get_var("anit_not", "") != "ada" else "Ada\niçin."
@@ -421,8 +435,14 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 		"asansor_bin":
 			await _board_elevator()
 		"ekran_goster":
-			var p := _point(_player.global_position + _player_fwd() * 0.35 + Vector3(0, 1.3, 0))
-			_player.model.reach("l", p, 0.5)
+			# Selim'e döner, sol bileğini göğüs hizasına kaldırıp ekranı ona çevirir
+			var sel: Npc = _npcs["selim"]
+			_player.face_point(sel.global_position)
+			var to_s := sel.global_position - _player.global_position
+			to_s.y = 0
+			var p := _point(_player.global_position + to_s.normalized() * 0.42 + Vector3(0, 1.42, 0))
+			var el := _point(_player.global_position + to_s.normalized() * 0.1 + to_s.normalized().cross(Vector3.UP) * 0.3 + Vector3(0, 1.1, 0))
+			_player.model.reach("l", p, 0.45, el)
 		"ekran_indir":
 			_player.model.release("l", 0.5)
 		"asansor_dur":
@@ -431,7 +451,7 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 			await _arrive_deck8()
 		# Güverte 8 / kamara
 		"bilek_okut":
-			_player.face_point(_z2["door_panel_point"].global_position)
+			await approach(_z2["door_panel_point"].global_position, 0.5)
 			_player.model.reach("l", _z2["door_panel_point"], 0.5)
 			await _wait(0.7)
 			(_z2["door_panel"] as MeshInstance3D).material_override = GemiSet.mat("isik_yesil")
@@ -444,7 +464,7 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 			for b in door.find_children("*", "StaticBody3D", true, false):
 				(b as StaticBody3D).collision_layer = 0
 		"kutu_ac":
-			_player.face_point(_z2["crate_lid"].global_position)
+			await approach(_z2["crate_lid"].global_position, 0.65)
 			_player.model.play("Crouch_Idle", 0.25)
 			_player.model.reach("r", _z2["crate_lid"], 0.4)
 			await _wait(0.4)
@@ -471,7 +491,7 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 			tw.tween_property(_z2["crate_lid"], "rotation:x", 0.0, 0.7)
 		"kesici_yuvaya":
 			var slot: Node3D = _z2["tool_slot"]
-			_player.face_point(slot.global_position)
+			await approach(slot.global_position, 0.6)
 			_player.model.play("Crouch_Idle", 0.25)
 			var cutter := Props.cutter()
 			_player.model.attach(cutter, "hand_r", Vector3(0, 0.08, 0.03))
@@ -510,7 +530,7 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 			(_z2["terminal_text"] as Label3D).modulate.a = 1.0
 			_player.model.release("r", 0.4)
 		"erzak_ac":
-			_player.face_point(_z2["ration_door"].global_position)
+			await approach(_z2["ration_door"].global_position, 0.55)
 			_player.model.reach("r", _z2["ration_door"], 0.4)
 			await _wait(0.45)
 			var door: Node3D = _z2["ration_door"]
@@ -543,6 +563,17 @@ func _on_story_event(event_name: String, args: PackedStringArray) -> void:
 		"koltuga_otur":
 			await _sit()
 		"kemer_bagla":
+			_set_camera("oturus")
+			# Kemerler omuzlardan iner; elleri göğüste tokayı kavrayıp kilitler
+			var vis: Node3D = _player.get_node("Visual")
+			var buckle := Node3D.new()
+			vis.add_child(buckle)
+			buckle.position = Vector3(0.0, 0.95, -0.28)
+			_player.model.reach("r", buckle, 0.6)
+			_player.model.reach("l", buckle, 0.6)
+			get_tree().create_timer(1.8, true, false, true).timeout.connect(func() -> void:
+				_player.model.release_all(0.4)
+				buckle.queue_free())
 			for b: Node3D in _z2["belts"]:
 				var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 				tw.tween_property(b, "rotation:z", -1.05, 1.2).set_trans(Tween.TRANS_BOUNCE).set_ease(Tween.EASE_OUT)
@@ -864,8 +895,7 @@ func _raise_seat() -> void:
 	var c := Z2 + Vector3(5.0, 0, 7.0)
 	var p := _player.global_position
 	if Vector2(p.x - c.x, p.z - c.z).length() < 0.9:
-		var tw0 := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-		tw0.tween_property(_player, "global_position", Vector3(c.x - 1.3, p.y, c.z), 0.5)
+		await walk_to(Vector3(c.x - 1.3, p.y, c.z), c)  # kenara yürür (kaymaz)
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 	tw.tween_property(hatch, "position:x", hatch.position.x + 1.15, 0.7)
 	tw.tween_property(seat, "position:y", 0.0, 1.8).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
@@ -885,11 +915,10 @@ func _sit() -> void:
 	if (_z2["seat"] as Node3D).position.y < -0.1:
 		await _raise_seat()
 	var front := seat_p + Vector3(0.55, 0, 0)
-	_player.model.play("Walk", 0.2)
-	_player.face_point(front)
-	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-	tw.tween_property(_player, "global_position", Vector3(front.x, _player.global_position.y, front.z), 0.9)
-	await tw.finished
+	await walk_to(Vector3(front.x, _player.global_position.y, front.z), front + Vector3(2, 0, 0))
+	# Oturuş önden-yandan görünür (tepeden/ense değil)
+	camera_shots["oturus"] = [seat_p + Vector3(1.75, 1.3, 0.75), seat_p + Vector3(0.1, 0.8, 0.0), true]
+	_set_camera("oturus")
 	# Koltuğa sırtını dönüp oturur (pencereye bakar)
 	_player.face_point(front + Vector3(2, 0, 0))
 	var tw2 := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
@@ -992,15 +1021,7 @@ func _place_frame(at: Vector3, face_down: bool, into_crate: bool = false) -> voi
 	if _frame == null:
 		return
 	_player.model.release("r", 0.2)
-	var flat := Vector3(at.x, _player.global_position.y, at.z)
-	if _player.global_position.distance_to(flat) > 0.75:
-		var stand := flat + (_player.global_position - flat).normalized() * 0.6
-		_player.model.play("Walk", 0.2)
-		_player.face_point(stand)
-		var tw0 := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-		tw0.tween_property(_player, "global_position", stand, _player.global_position.distance_to(stand) / 1.4)
-		await tw0.finished
-		_player.model.play("Idle", 0.2)
+	await approach(at, 0.6)
 	var target := _point(at + Vector3(0, 0.05, 0))
 	_player.face_point(at)
 	if into_crate:
@@ -1204,3 +1225,8 @@ func _window_ascent() -> void:
 		cinematic_hold = false
 		cam.far = 4000.0
 		cam.fov = 45.0).set_delay(20.6)
+
+
+func _return_home(g: Npc, home: Vector3) -> void:
+	await _wait(1.2)
+	await npc_walk_to(g, home, _player.global_position, 1.3, false)

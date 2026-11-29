@@ -593,7 +593,6 @@ ARMAN: Buraya! Bu {adam/kadın} bir—
 @olay oldur_cok
 @olay kamera oldurme_yakin
 > Kesiciyi alıyorsun. Mavi alev. Bir an.
-@olay esya_al kesici
 -> olum
 
 === olum
@@ -606,6 +605,7 @@ ARMAN: Buraya! Bu {adam/kadın} bir—
 @bekle 1.2
 > Ellerin titriyor.
 @olay eller_birak
+@olay kesici_cebe
 ! Bu seçim seninle kalacak.
 @olay gorev Kartı al.
 -> SON

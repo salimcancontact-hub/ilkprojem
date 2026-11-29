@@ -161,11 +161,13 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 			_player.model.release("r", 0.6)
 		"su_ic":
 			if _water:
+				action_shot(30.0, 1.4)
 				await drink_sequence(_water)
 			Story.change_need("susuzluk", -40.0)
 		"cantaya_koy":
 			# Şişeyi sırttaki çantaya koyar: el omuzun arkasına gider, şişe kaybolur
 			if _water:
+				action_shot(75.0, 1.5)  # yandan: el omzun arkasındaki çantaya gider
 				var bag := Node3D.new()
 				_player.get_node("Visual").add_child(bag)
 				bag.position = Vector3(0.22, 1.15, 0.22)
@@ -294,6 +296,9 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 			stand.y = _player.global_position.y
 			_player.face_point(gp)
 			_guard.face_point(_player.global_position)
+			# Yumruk ve düşüş: ikisi birlikte yandan (muhafız kadrajın dışında kalmaz)
+			camera_shots["yumruk"] = two_shot(gp, stand, 3.0, 1.6, 0.95, [_guard.get_rid()], 1.8, 1.8)
+			_set_camera("yumruk")
 			var twa := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
 			twa.tween_property(_player, "global_position", stand, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		"ustune_cik":
@@ -316,6 +321,10 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 				_player.model.attach(Props.hand_blood(), "hand_r", Vector3(0, 0, 0.0))
 				_player.model.attach(Props.hand_blood(), "hand_l", Vector3(0, 0, 0.0))
 			_trembling_hands()
+		"kesici_cebe":
+			# Kesiciyle öldürdüyse alet sahne bittikten sonra çantaya girer (bildirim öldürme anında çıkmaz)
+			if Story.get_var("arman_olum", "") == "kesici" and not Story.has_item("kesici"):
+				_on_dialog_event("esya_al", PackedStringArray(["kesici"]))
 		"eller_birak":
 			_trembling = false
 			_player.model.release_all(0.6)
@@ -356,7 +365,9 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 				tw.tween_property(_cutter, "rotation", Vector3(PI / 2, 1.2, 0), 0.45)
 		"kesici_al":
 			if _cutter:
-				await walk_beside(_cutter.global_position, 0.6)
+				var cdir := _player.global_position - _cutter.global_position
+				cdir.y = 0
+				await _walk_clear(_cutter.global_position + cdir.normalized() * 0.6, _cutter.global_position)
 				_player.model.play("Crouch_Idle", 0.25)
 				_player.model.reach("r", _cutter, 0.5)
 				await get_tree().create_timer(0.7, true, false, true).timeout
@@ -378,7 +389,7 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 				perp = -perp
 			var kneel := hp + perp * 0.5 - along * 0.05
 			kneel.y = _player.global_position.y
-			await walk_to(kneel, hp, 1.8)
+			await _walk_clear(kneel, hp, 1.8)
 			camera_shots["oldurme_yakin"] = [hp - perp * 1.6 + along * 0.7 + Vector3(0, 1.15, 0), hp + perp * 0.25 + Vector3(0, 0.3, 0), true]
 			# Dizlerinin üstüne çöker ve öne eğilir: omuzlar yere yakın, eller yerdeki başa yetişir
 			_player.model.hold_pose("Fixing_Kneeling", 0.45)
@@ -423,7 +434,9 @@ func _on_story_event(event_name: String, _args: PackedStringArray) -> void:
 		"kart_al":
 			# Kartı ölü adamın parmaklarının arasından alır
 			var target: Node3D = _arman_card if _arman_card else _card
-			await walk_beside(target.global_position, 0.6)
+			var tdir := _player.global_position - target.global_position
+			tdir.y = 0
+			await _walk_clear(target.global_position + tdir.normalized() * 0.6, target.global_position)
 			# Yandan alçak çekim: çömelen oyuncu ve parmaklarındaki kart birlikte görünür
 			camera_shots["kart_al"] = two_shot(target.global_position, _player.global_position, 2.7, 1.4, 0.35, [_arman.get_rid()], 0.15, 1.2)
 			_set_camera("kart_al")
@@ -560,7 +573,7 @@ func _drag_body() -> void:
 	# Oyuncu ellerin önünde, cesede dönük
 	var start := hands + dir * 0.55
 	start.y = _player.global_position.y
-	await walk_to(start, hands, 1.6)
+	await _walk_clear(start, hands, 1.6)
 	var grip_l := Node3D.new()
 	var grip_r := Node3D.new()
 	_player.get_node("Visual").add_child(grip_l)
@@ -682,6 +695,22 @@ func _physics_process(_delta: float) -> void:
 			var focus := (rd.bone("pelvis").global_position + _player.global_position) / 2.0
 			_dialog_cam.global_position = _dialog_cam.global_position.lerp(focus + _drag_cam_offset, 0.08)
 			_dialog_cam.look_at(focus + Vector3(0, 0.3, 0), Vector3.UP)
+
+
+## Yerde yatan beden (fizik iskeleti) yürüme engelidir: oyuncu üstüne basmaz, yanından dolaşır.
+func walk_obstacles() -> Array[Vector3]:
+	var out: Array[Vector3] = []
+	var rd := _arman.model.ragdoll if _arman and _arman.model else null
+	if rd and rd.simulator and rd.simulator.active:
+		for bn in ["Head", "spine_02", "pelvis", "thigh_l", "thigh_r", "calf_l", "calf_r", "foot_l", "foot_r"]:
+			var bone: PhysicalBone3D = rd.bone(bn)
+			if bone:
+				out.append(bone.global_position)
+	return out
+
+
+func _walk_clear(to: Vector3, look_at_point: Vector3 = Vector3.INF, speed: float = 1.5) -> void:
+	await walk_to(to, look_at_point, speed)
 
 
 ## Dünyada sabit bir hedef noktası (IK için).
@@ -1078,9 +1107,12 @@ func _glovebox_pickup() -> void:
 	busy += 1
 	var door := TRUCK * Vector3(-1.75, 0, 0.9)
 	var glove := TRUCK * Vector3(-0.55, 1.05, 1.35)
-	camera_shots["torpido"] = [TRUCK * Vector3(-2.6, 1.85, -0.2), TRUCK * Vector3(-0.9, 1.0, 1.2), true]
-	_set_camera("torpido")
+	# Yürürken: oyuncu ve arabanın kapısı birlikte (boş arabaya bakan açı yok)
+	camera_shots["torpido_yol"] = two_shot(door, _player.global_position, 3.2, 1.7, 0.9, [], 1.0, 1.8)
+	_set_camera("torpido_yol")
 	await walk_to(door, glove)
+	# Varınca: yandan yakın çekim, eli torpidoya uzanırken yüzü ve eli görünür (ense değil)
+	action_shot(80.0, 1.5, 1.45, 1.15)
 	var bar := Props.energy_bar()
 	add_child(bar)
 	bar.global_position = glove
@@ -1123,7 +1155,7 @@ func _mount_arman() -> void:
 	along = along.normalized()
 	var spot := chest - along * 0.15
 	spot.y = _player.global_position.y
-	await walk_to(spot, hp, 1.8)
+	await _walk_clear(spot, hp, 1.8)
 	_player.model.hold_pose("Fixing_Kneeling", 0.45)
 	var vis: Node3D = _player.get_node("Visual")
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)

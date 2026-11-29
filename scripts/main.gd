@@ -372,7 +372,13 @@ func _on_dialog_event(event_name: String, args: PackedStringArray) -> void:
 			_struggle_npc = null
 			_player.model.play("Idle", 0.3)
 		"kamera":
-			_set_camera(args[0] if args.size() > 0 else "otomatik")
+			# Önceki olay hâlâ sahneliyorsa (ör. yerine yürüyor, açıyı ondan sonra hesaplıyor) bitmesini bekle
+			var shot_name: String = args[0] if args.size() > 0 else "otomatik"
+			var waited := 0
+			while busy > 0 and waited < 360:
+				await get_tree().process_frame
+				waited += 1
+			_set_camera(shot_name)
 		"sarsinti":
 			shake(float(args[0]) if args.size() > 0 else 0.3, float(args[1]) if args.size() > 1 else 0.6)
 		_:
@@ -455,6 +461,8 @@ func use_item(id: String) -> void:
 	_using_item = true
 	_player.input_enabled = false
 	_player.velocity = Vector3.ZERO
+	_player.stand_idle()
+	action_shot()
 	match item.get("action", ""):
 		"icme":
 			var bottle := Props.water_bottle()
@@ -473,8 +481,52 @@ func use_item(id: String) -> void:
 		Story.change_need(need_id, effects[need_id])
 	Story.remove_item(id)
 	_dialog.show_notification("%s kullanıldı." % item["name"])
+	action_shot_end()
 	_player.input_enabled = true
 	_using_item = false
+
+
+## TWD eylem çekimi: eylemi yapanın (oyuncu) önünden 3/4 açı; yüz ve eller görünür. Aday açılar hep
+## aynı sırayla denenir; kamera bir nesnenin içinde ya da dekorun arkasında olamaz.
+func action_shot(side_deg: float = 35.0, dist: float = 1.5, height: float = 1.5, look_h: float = 1.3) -> void:
+	var vis: Node3D = _player.get_node("Visual")
+	var fwd := -vis.global_basis.z
+	fwd.y = 0
+	fwd = fwd.normalized() if fwd.length() > 0.01 else Vector3.FORWARD
+	var p := _player.global_position
+	var look := p + Vector3(0, look_h, 0)
+	var space := get_world_3d().direct_space_state
+	var sphere := SphereShape3D.new()
+	sphere.radius = 0.25
+	var sq := PhysicsShapeQueryParameters3D.new()
+	sq.shape = sphere
+	sq.collision_mask = 1
+	sq.exclude = [_player.get_rid()]
+	for ang in [side_deg, -side_deg, side_deg + 25.0, -side_deg - 25.0, 0.0, side_deg + 55.0, -side_deg - 55.0]:
+		for sc in [1.0, 0.8]:
+			var cand: Vector3 = p + fwd.rotated(Vector3.UP, deg_to_rad(ang)) * dist * sc
+			cand.y = p.y + height
+			sq.transform = Transform3D(Basis(), cand)
+			if not space.intersect_shape(sq, 1).is_empty():
+				continue
+			var inside := false
+			for box: AABB in visual_blockers():
+				if box.grow(0.15).has_point(cand):
+					inside = true
+					break
+			if inside or sight_blocked(cand, look) != "" or sight_blocked(cand, p + Vector3(0, 1.0, 0)) != "":
+				continue
+			_camera_locked = true
+			_place_cam_exact(cand, look)
+			_dialog_cam.make_current()
+			return
+
+
+## Eylem çekimi bitti: diyalog yoksa oyuncu kamerasına döner.
+func action_shot_end() -> void:
+	if not _dialog.active:
+		_camera_locked = false
+		_player_cam.make_current()
 
 
 ## Elindeki yiyeceği (hand_r'ye takılı) yeme: el ağza gider, üç ısırık; her ısırıkta yiyecek kısalır.
@@ -598,6 +650,11 @@ func _dodge(dir: String) -> void:
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
 	tw.tween_property(_player, "global_position", _player.global_position + side * 0.75, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(vis, "rotation:z", lean, 0.15)
+	# Kamera elde tutulmuş gibi kaçışla birlikte kayar: oyuncu ve tehlike kadrajda kalır
+	if _dialog_cam.current:
+		if _cam_tween:
+			_cam_tween.kill()
+		tw.tween_property(_dialog_cam, "global_position", _dialog_cam.global_position + side * 0.7, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.chain().tween_interval(0.45)
 	tw.chain().tween_property(vis, "rotation:z", 0.0, 0.3)
 	tw.chain().tween_callback(func() -> void: _player.model.play("Idle", 0.3))
@@ -633,6 +690,12 @@ var busy: int = 0
 ## TWD'deki gibi: kim oynarsa oynasın etkileşim hep aynı işarette ve aynı hareketle olur.
 func walk_to(to: Vector3, look_at_point: Vector3 = Vector3.INF, speed: float = 1.5) -> void:
 	to.y = _player.global_position.y
+	# Yol yerde yatan birinin (seviyenin bildirdiği engeller) üstünden geçiyorsa önce yanından dolaş
+	var detour := _detour(_player.global_position, to)
+	if detour != Vector3.INF:
+		busy += 1
+		await walk_to(detour, Vector3.INF, speed)
+		busy -= 1
 	var dist := Vector2(to.x - _player.global_position.x, to.z - _player.global_position.z).length()
 	busy += 1
 	if dist > 0.08:
@@ -649,6 +712,83 @@ func walk_to(to: Vector3, look_at_point: Vector3 = Vector3.INF, speed: float = 1
 
 
 ## Bir noktanın önüne (distance kadar) yürür ve ona döner.
+## TWD etkileşim: nesnenin önüne (sabit mesafe) yürür, ona döner; kamera nesneyi ve oyuncuyu birlikte
+## gösterir (yalnız nesneye bakan yakın çekim yerine). Nesne yüksekliği kadraj için verilir.
+func approach(target: Vector3, dist: float = 0.55, cam: bool = true) -> void:
+	busy += 1
+	var flat := Vector3(target.x, _player.global_position.y, target.z)
+	var d := _player.global_position - flat
+	d.y = 0
+	if d.length() < 0.05:
+		d = -(_player.get_node("Visual") as Node3D).global_basis.z
+		d.y = 0
+	if d.length() > dist + 0.12 or d.length() < dist - 0.25:
+		await walk_to(flat + d.normalized() * dist, target)
+	_player.face_point(target)
+	if cam:
+		var th := clampf(target.y - _player.global_position.y, 0.1, 1.9)
+		camera_shots["etkilesim"] = two_shot(flat, _player.global_position, 2.1, 1.55, (th + 1.25) * 0.5, [], th, 1.75)
+		_set_camera("etkilesim")
+	busy -= 1
+
+
+## Bir karakteri (NPC) yürüyerek bir noktaya götürür (kaymaz, ışınlanmaz); varınca bakacağı yere döner.
+func npc_walk_to(npc: Npc, to: Vector3, look_at_point: Vector3 = Vector3.INF, speed: float = 1.3, blocking: bool = true) -> void:
+	to.y = npc.global_position.y
+	var dist := Vector2(to.x - npc.global_position.x, to.z - npc.global_position.z).length()
+	if blocking:
+		busy += 1
+	if dist > 0.08 and npc.model:
+		npc.model.process_mode = Node.PROCESS_MODE_ALWAYS
+		npc.face_point(to)
+		npc.model.play("Walk", 0.15)
+		var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
+		tw.tween_property(npc, "global_position", to, maxf(dist / speed, 0.3))
+		await tw.finished
+		npc.model.play(npc.idle_animation, 0.2)
+	if look_at_point != Vector3.INF:
+		npc.face_point(look_at_point)
+	if blocking:
+		busy -= 1
+
+
+## Seviyelerin yürüme engelleri (ör. yerdeki beden). Varsayılan: yok.
+func walk_obstacles() -> Array[Vector3]:
+	return []
+
+
+## a'dan b'ye yol bir engele 0,45 m'den yakın geçiyorsa dolaşma noktası, yoksa INF.
+func _detour(a: Vector3, b: Vector3) -> Vector3:
+	var a2 := Vector2(a.x, a.z)
+	var b2 := Vector2(b.x, b.z)
+	if a2.distance_to(b2) < 0.3:
+		return Vector3.INF
+	var worst := 0.45
+	var hit := Vector2.INF
+	var on_seg := Vector2.ZERO
+	for o: Vector3 in walk_obstacles():
+		var c := Vector2(o.x, o.z)
+		var q := Geometry2D.get_closest_point_to_segment(c, a2, b2)
+		if q.distance_to(b2) < 0.25 or q.distance_to(a2) < 0.05:
+			continue
+		if q.distance_to(c) < worst:
+			worst = q.distance_to(c)
+			hit = c
+			on_seg = q
+	if hit == Vector2.INF:
+		return Vector3.INF
+	var away := on_seg - hit
+	if away.length() < 0.01:
+		away = (b2 - a2).orthogonal()
+	var wp := hit + away.normalized() * 0.8
+	# Dolaşma noktası da bir engelin üstüne düşmesin
+	for o: Vector3 in walk_obstacles():
+		if Vector2(o.x, o.z).distance_to(wp) < 0.4:
+			wp = hit + away.normalized() * 1.2
+			break
+	return Vector3(wp.x, a.y, wp.y)
+
+
 func walk_beside(point: Vector3, distance: float) -> void:
 	var dir := _player.global_position - point
 	dir.y = 0
