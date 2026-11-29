@@ -565,15 +565,18 @@ func _drag_body() -> void:
 	var side := dir.cross(Vector3.UP).normalized()
 	if (mid + side).distance_to(Vector3(19.0, 0, 18.0)) > (mid - side).distance_to(Vector3(19.0, 0, 18.0)):
 		side = -side
+	# Oyuncu ellerin önünde, cesede dönük. Yürürken: oyuncu ve ceset birlikte
+	var start := hands + dir * 0.55
+	start.y = _player.global_position.y
+	camera_shots["surukle_yol"] = two_shot(hands, _player.global_position, 3.4, 1.7, 0.6, [], 0.3, 1.8)
+	_set_camera("surukle_yol")
+	await _walk_clear(start, hands, 1.6)
+	# Sürükleme açısı: yandan, geri geri yürüyüşü izler
 	camera_shots["surukle"] = [mid + side * 3.8 + Vector3(0, 1.7, 0), mid + Vector3(0, 0.35, 0)]
 	_set_camera("surukle")
 	if _cam_tween:
 		_cam_tween.kill()
 	_drag_cam_offset = side * 3.4 + Vector3(0, 1.5, 0)
-	# Oyuncu ellerin önünde, cesede dönük
-	var start := hands + dir * 0.55
-	start.y = _player.global_position.y
-	await _walk_clear(start, hands, 1.6)
 	var grip_l := Node3D.new()
 	var grip_r := Node3D.new()
 	_player.get_node("Visual").add_child(grip_l)
@@ -711,6 +714,15 @@ func walk_obstacles() -> Array[Vector3]:
 
 func _walk_clear(to: Vector3, look_at_point: Vector3 = Vector3.INF, speed: float = 1.5) -> void:
 	await walk_to(to, look_at_point, speed)
+
+
+## Kaydırma QTE'sinde kaçılan tehlike: havadaki şişe ya da kesiciyi savuran Deniz.
+func _qte_threat() -> Vector3:
+	if _bottle and is_instance_valid(_bottle):
+		return _guard.global_position.lerp(_player.global_position, 0.4)
+	if _arman and _arman.visible:
+		return _arman.global_position
+	return Vector3.INF
 
 
 ## Dünyada sabit bir hedef noktası (IK için).

@@ -650,14 +650,20 @@ func _dodge(dir: String) -> void:
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
 	tw.tween_property(_player, "global_position", _player.global_position + side * 0.75, 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	tw.tween_property(vis, "rotation:z", lean, 0.15)
-	# Kamera elde tutulmuş gibi kaçışla birlikte kayar: oyuncu ve tehlike kadrajda kalır
-	if _dialog_cam.current:
-		if _cam_tween:
-			_cam_tween.kill()
-		tw.tween_property(_dialog_cam, "global_position", _dialog_cam.global_position + side * 0.7, 0.26).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	# TWD: kaçış anında kesme; oyuncu (çömelmiş hâli dahil) ve tehlike yandan birlikte görünür
+	var threat := _qte_threat()
+	if threat != Vector3.INF and _dialog_cam.current:
+		var after := _player.global_position + side * 0.75
+		camera_shots["kacis_qte"] = two_shot(threat, after, 3.2, 1.35, 0.8, [], 1.5, 1.0)
+		_set_camera("kacis_qte")
 	tw.chain().tween_interval(0.45)
 	tw.chain().tween_property(vis, "rotation:z", 0.0, 0.3)
 	tw.chain().tween_callback(func() -> void: _player.model.play("Idle", 0.3))
+
+
+## Kaçılan tehlikenin konumu (seviyeler verir: atılan şişe, savrulan kesici...). Yoksa INF.
+func _qte_threat() -> Vector3:
+	return Vector3.INF
 
 
 ## Darbe alma: geriye sendeler.
@@ -727,7 +733,11 @@ func approach(target: Vector3, dist: float = 0.55, cam: bool = true) -> void:
 	_player.face_point(target)
 	if cam:
 		var th := clampf(target.y - _player.global_position.y, 0.1, 1.9)
-		camera_shots["etkilesim"] = two_shot(flat, _player.global_position, 2.1, 1.55, (th + 1.25) * 0.5, [], th, 1.75)
+		# Hedef duvara/dolaba gömülü olabilir: kadraj noktası yüzeyden oyuncuya doğru 20 cm önde
+		var pd := _player.global_position - flat
+		pd.y = 0
+		var focus := flat + pd.normalized() * 0.2
+		camera_shots["etkilesim"] = two_shot(focus, _player.global_position, 2.5, 1.55, (th + 1.25) * 0.5, [], th, 1.75)
 		_set_camera("etkilesim")
 	busy -= 1
 
@@ -956,8 +966,8 @@ func two_shot(a: Vector3, b: Vector3, dist: float = 3.2, height: float = 1.5, lo
 	sq.exclude = ex
 	var floor_y := minf(a.y, b.y)
 	for sgn in [1.0, -1.0]:
-		for yaw in [0.0, 20.0, -20.0, 40.0, -40.0, 60.0, -60.0]:
-			for sc in [1.0, 1.2, 0.85, 1.45]:
+		for yaw in [0.0, 20.0, -20.0, 40.0, -40.0, 60.0, -60.0, 80.0, -80.0]:
+			for sc in [1.0, 1.2, 0.85, 1.45, 0.65, 0.5]:
 				var dir: Vector3 = (side * sgn).rotated(Vector3.UP, deg_to_rad(yaw))
 				var cand: Vector3 = mid + dir * dist * sc
 				cand.y = floor_y + height
@@ -980,18 +990,27 @@ func two_shot(a: Vector3, b: Vector3, dist: float = 3.2, height: float = 1.5, lo
 					var bs := Basis.looking_at(look - cand)
 					var fov_v := deg_to_rad(_dialog_cam.fov) / 2.0
 					var fov_h := atan(tan(fov_v) * 1.6)
-					for p: Vector3 in [Vector3(a.x, a.y + head_a, a.z), Vector3(b.x, b.y + head_b, b.z), Vector3(a.x, floor_y + 0.1, a.z), Vector3(b.x, floor_y + 0.05, b.z)]:
+					# Baş ve gövde ortası kadrajda (ayaklar yazı kutusunun altında kalabilir)
+					for p: Vector3 in [Vector3(a.x, a.y + head_a, a.z), Vector3(b.x, b.y + head_b, b.z), Vector3(a.x, floor_y + head_a * 0.45, a.z), Vector3(b.x, floor_y + head_b * 0.5, b.z)]:
 						var l: Vector3 = bs.inverse() * (p - cand)
 						if l.z >= -0.1:
 							ok = false
 							break
 						var vy := atan2(l.y, -l.z)
 						var vx := atan2(l.x, -l.z)
-						if vy > fov_v * 0.85 or vy < -fov_v * 0.45 or absf(vx) > fov_h * 0.9:
+						if vy > fov_v * 0.88 or vy < -fov_v * 0.7 or absf(vx) > fov_h * 0.9:
 							ok = false
 							break
 				if ok:
 					return [cand, Vector3(mid.x, floor_y + look_h, mid.z), true]
+	# Dar alan (koridor): b'nin (oyuncu) omzunun arkasından a'ya bakan açı
+	var back := axis  # b (oyuncu) a’dan uzak yönde: omzunun arkası
+	for k in [0.0, 0.25, -0.25]:
+		var ots: Vector3 = b + back * 1.1 + side * (0.45 + k) + Vector3(0, 0, 0)
+		ots.y = floor_y + 1.65
+		sq.transform = Transform3D(Basis(), ots)
+		if space.intersect_shape(sq, 1).is_empty() and sight_blocked(ots, Vector3(a.x, floor_y + 0.9, a.z), ex) == "":
+			return [ots, Vector3(a.x, floor_y + look_h, a.z), true]
 	return [mid + side * dist + Vector3(0, height, 0), mid + Vector3(0, look_h, 0)]
 
 
