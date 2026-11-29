@@ -24,6 +24,9 @@ func _run():
 	level._player.global_position = level._arman.global_position + Vector3(-1.4, 0.1, 0.2)
 	await t(0.3)
 	level._start_dialog(level._arman)
+	for k in 600:
+		if d.active: break
+		await get_tree().process_frame
 	d.event_fired.connect(func(e, _a): printerr("EVENT ", e))
 	var pick := int(OS.get_environment("PICK"))
 	var shots := 0
@@ -37,7 +40,9 @@ func _run():
 				second = true
 				await t(0.5)
 				level._start_dialog(level._card)
-				await t(0.2)
+				for k in 600:
+					if d.active: break
+					await get_tree().process_frame
 			continue
 		var node: String = d.runner.current_node
 		if node != get_meta("last", ""):
@@ -52,6 +57,11 @@ func _run():
 		if node == "ceset_sakla":
 			if drag_t < 0: drag_t = 0.0
 			drag_t += get_process_delta_time()
+			if i % 15 == 0 and level._drag_grips.size() == 2:
+				var pm = level._player.model
+				var g: Node3D = level._drag_grips[1]
+				var ah: Vector3 = level._arman.model.ragdoll.bone("hand_l").global_position
+				print("ÖLÇ el_r-tutuş=%.2f arman_eli-tutuş=%.2f eğim=%.2f ik=%s tutuş_y=%.2f arman_el_y=%.2f" % [pm.bone_position("hand_r").distance_to(g.global_position), ah.distance_to(g.global_position), level._player.get_node("Visual").rotation.x, pm._iks.keys(), g.global_position.y, ah.y])
 			if i % 15 == 0:
 				get_viewport().get_texture().get_image().save_png(out + "/dr_%02d.png" % shots); print("foto sürükle ", drag_t, " iz=", level._trail.size()); shots += 1
 		if not d._waiting and i % 25 == 0:

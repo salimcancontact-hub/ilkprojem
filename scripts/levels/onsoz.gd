@@ -538,6 +538,7 @@ var _drag_cam_offset := Vector3.ZERO
 
 
 func _drag_body() -> void:
+	busy += 1  # sahne bitmeden (kararmadan) sürükleme tamamlanır
 	var rd := _arman.model.ragdoll
 	if rd == null:
 		_arman.model.go_ragdoll()
@@ -567,18 +568,40 @@ func _drag_body() -> void:
 	grip_l.position = Vector3(-0.13, 0.38, -0.42)
 	grip_r.position = Vector3(0.13, 0.38, -0.42)
 	_drag_grips = [grip_l, grip_r]
+	# 1) Eğilip bileklerinden yakalar
 	_player.model.play("Crouch_Idle", 0.2)
-	# Eller cesedin bileklerine kilitlenir (sağ el onun sol bileğine, sol el sağ bileğine)
 	_player.model.reach("l", _arman.model.body_point("hand_r"), 0.4)
 	_player.model.reach("r", _arman.model.body_point("hand_l"), 0.4)
-	await get_tree().create_timer(0.6, true, false, true).timeout
-	_player.model.play("Crouch_Fwd", 0.2, -0.7)
+	await get_tree().create_timer(0.7, true, false, true).timeout
+	# 2) Doğrulur: bilekler bel hizasına kalkar, gövde yükün tersine hafif geriye yaslanır (TWD: ayakta,
+	#    yüzü cesede dönük, geri geri çekerek yürür; çömelerek/oturarak değil)
+	var vis: Node3D = _player.get_node("Visual")
+	_player.model.play("Idle", 0.25)
+	# Eller artık doğrudan tutuş noktalarında; cesedin bilekleri de oraya çekilir (el ele, boşluksuz)
+	_player.model.reach("l", grip_l, 0.3)
+	_player.model.reach("r", grip_r, 0.3)
+	var up := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
+	# Tutuş kolun yetişebildiği yerde (omuzdan ~0,58 m): bel hizası, 42 cm önde
+	up.tween_property(grip_l, "position", Vector3(-0.14, 0.95, -0.42), 0.5)
+	up.tween_property(grip_r, "position", Vector3(0.14, 0.95, -0.42), 0.5)
+	up.tween_property(vis, "rotation:x", -0.1, 0.5)  # hafif öne eğik, yükü çeker
+	await up.finished
+	# 3) Geri geri yürür (yürüyüş animasyonu tersten, adım hızı yer değiştirmeyle uyumlu)
 	var travel := HIDE_SPOT - hands
 	travel.y = 0
+	var dur := maxf(travel.length() / 0.85, 2.5)
+	_player.model.play("Walk", 0.2, -0.75)
 	var tw := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS)
-	tw.tween_property(_player, "global_position", _player.global_position + travel, 4.2)
-	_blood_trail(rd, 4.2)
+	tw.tween_property(_player, "global_position", _player.global_position + travel, dur)
+	_blood_trail(rd, dur)
 	await tw.finished
+	# 4) Bırakır: bilekleri yere indirip doğrulur
+	_player.model.play("Crouch_Idle", 0.3)
+	var down := create_tween().set_pause_mode(Tween.TWEEN_PAUSE_PROCESS).set_parallel(true)
+	down.tween_property(grip_l, "position", Vector3(-0.15, 0.3, -0.5), 0.45)
+	down.tween_property(grip_r, "position", Vector3(0.15, 0.3, -0.5), 0.45)
+	down.tween_property(vis, "rotation:x", 0.0, 0.45)
+	await down.finished
 	_drag_grips = []
 	_drag_cam_offset = Vector3.ZERO
 	_player.model.release_all(0.4)
@@ -590,6 +613,7 @@ func _drag_body() -> void:
 	grip_l.queue_free()
 	grip_r.queue_free()
 	Story.set_var("ceset_yeri", "konteyner")
+	busy -= 1
 
 
 ## Boğulurken/susturulurken bedenin son çırpınışları (fizik darbeleri, giderek azalır).
@@ -650,8 +674,8 @@ func _physics_process(_delta: float) -> void:
 		rd.pull("hand_r", gl + fwd * 0.04, 14.0, 4.0, true)
 		# Göğüs kolların arkasından gelir (kollar gergin, sırt yerde)
 		var back := -(_player.get_node("Visual") as Node3D).global_basis.z
-		var chest := (gl + gr) / 2.0 + back * 0.5
-		chest.y = 0.15
+		var chest := (gl + gr) / 2.0 + back * 0.42
+		chest.y = 0.4  # bileklerinden yukarı çekilen bedenin omuzları yerden kalkar, kalça yerde sürünür
 		rd.pull("spine_03", chest, 8.0, 3.0)
 		# Kamera yandan izler
 		if _drag_cam_offset != Vector3.ZERO:
@@ -1253,6 +1277,11 @@ func _final() -> void:
 	cinematic_hold = true
 	if _dialog.active:
 		await _dialog.dialog_finished
+	# Süren bir sahne eylemi (ör. cesedi sürükleme) bitmeden kararma başlamaz
+	var guard := 0
+	while busy > 0 and guard < 600:
+		await get_tree().process_frame
+		guard += 1
 	_card.set_interactable(false)
 	_player.input_enabled = false
 	_hud.set_gameplay_visible(false)

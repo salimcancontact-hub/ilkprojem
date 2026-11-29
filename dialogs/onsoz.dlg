@@ -670,7 +670,7 @@ ARMAN: Buraya! Bu {adam/kadın} bir—
 
 === ceset_sakla
 @olay ceset_surukle
-@bekle 5.4
+@bekle 3.5
 > Onu konteynerin arkasındaki karanlığa sürüklüyorsun. Ağır. Bir insan bu kadar ağır olmamalı.
 @olay final
 -> SON
